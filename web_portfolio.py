@@ -9947,6 +9947,178 @@ def _perps_open_payload():
     return {"positions": positions, "totals": totals, "venues": venues}
 
 
+# -- Perp stablecoins, display only (Landing 98a, Dec 5) -------------------
+# The stablecoins sitting on each perps account, for the Perps page's top
+# card. DISPLAY ONLY (Glenn, Dec 5 "your recs"): never read by Dry powder,
+# compose_total, the snapshots, Telegram or the gate; perp USDC stays out of
+# Dry powder as ruled Nov 1. tests/test_perps_stables.py pins that.
+# Balance includes unrealized P/L (as the total counts both venues).
+# Hyperliquid: the account's spot stablecoins (STABLECOIN_SYMBOLS) - for
+# unified / portfolio-margin accounts perp equity already sits in spot USDC;
+# a standard ("disabled") account adds its perp accountValue; any other mode
+# shows spot stablecoins only, with a note. Margin in use = the open
+# positions' marginUsed; free = balance - margin, floored at 0 - an ESTIMATE
+# [Inference]: the cache does not store Hyperliquid's own withdrawable.
+# TxFlow: marginSummary.accountValue, totalMarginUsed and TxFlow's own
+# withdrawable (accountValue - totalMarginUsed on the recorded reading); the
+# wallets the total counts (hidden ones left out, _txflow_state_for_total).
+
+
+def _perps_stables_round(x):
+    return None if x is None else round(x, 6)
+
+
+def _perps_stables_payload_from(hl_state, tx_for_total, config, visible):
+    """The body of GET /api/trading/perps/stables from cache copies (no call,
+    no DB). hl_state: _hl_accounts_cache_copy(); tx_for_total:
+    _txflow_state_for_total(...) (None when no TxFlow wallet counts);
+    config: load_wallet_config(); visible: lowercased visible EVM wallets.
+
+    Returns {"rows": [{"venue", "wallet_label", "balance", "margin_used",
+    "free", "free_estimate", "coins": [{"coin", "amount"}], "open_positions",
+    "stale", "as_of", "notes": [str]}], "totals": {"balance", "margin_used",
+    "free"}, "venues": [{"venue", "status", "as_of", "error"}]}. Numbers are
+    floats or None; a None never enters a total. Labels only, never an
+    address (an address in an error text becomes its wallet's label)."""
+    num = portfolio_total._num_or_none
+    stables = set(portfolio_total.STABLECOIN_SYMBOLS)
+    hl_state = hl_state or {}
+    rows = []
+
+    def hl_label(addr):
+        return _hl_trades_label(addr, config)
+
+    def scrub(text):
+        if not text:
+            return None
+        return re.sub(r'0x[0-9a-fA-F]{40}', lambda m: hl_label(m.group(0)), str(text))
+
+    hl_fetched = hl_state.get("fetched_at")
+    if hl_fetched:
+        for addr, w in sorted((hl_state.get("wallets") or {}).items(), key=lambda kv: hl_label(kv[0]).lower()):
+            if str(addr).lower() not in visible or not isinstance(w, dict):
+                continue
+            coins, spot_total = [], 0.0
+            for s in w.get("spot") or []:
+                if not isinstance(s, dict):
+                    continue
+                coin = str(s.get("coin") or "").strip()
+                amount = num(s.get("amount"))
+                if coin.upper() in stables and amount is not None and amount > 0:
+                    coins.append({"coin": coin, "amount": _perps_stables_round(amount)})
+                    spot_total += amount
+            margin, open_n = 0.0, 0
+            for p in w.get("positions") or []:
+                if not isinstance(p, dict) or not num(p.get("szi")):
+                    continue
+                open_n += 1
+                margin += num(p.get("margin_used")) or 0.0
+            perp = num(w.get("perp_account_value")) or 0.0
+            mode = w.get("mode")
+            notes = []
+            if mode in portfolio_total.HL_MODES_PERP_INSIDE_SPOT:
+                balance = spot_total
+            elif mode in portfolio_total.HL_MODES_PERP_SEPARATE:
+                balance = spot_total + perp
+                if perp:
+                    coins.append({"coin": "Perp account", "amount": _perps_stables_round(perp)})
+            else:
+                balance = spot_total
+                if perp:
+                    notes.append(f"Account mode {'unknown' if not mode else repr(mode)}: perp account "
+                                 f"${perp:,.2f} not included")
+            if balance == 0 and open_n == 0:
+                continue
+            free = None if mode not in portfolio_total.HL_MODES_PERP_INSIDE_SPOT + portfolio_total.HL_MODES_PERP_SEPARATE \
+                else max(0.0, balance - margin)
+            if w.get("stale"):
+                notes.append("Last refresh failed: showing the last good reading")
+            rows.append({"venue": "Hyperliquid", "wallet_label": hl_label(addr),
+                         "balance": _perps_stables_round(balance), "margin_used": _perps_stables_round(margin),
+                         "free": _perps_stables_round(free), "free_estimate": True, "coins": coins,
+                         "open_positions": open_n, "stale": bool(w.get("stale")), "as_of": hl_fetched,
+                         "notes": notes})
+    venues = [{"venue": "Hyperliquid",
+               "status": "ok" if hl_fetched else ("error" if hl_state.get("error") else "loading"),
+               "as_of": hl_fetched, "error": scrub(hl_state.get("error"))}]
+
+    if tx_for_total is not None:
+        tx_fetched = tx_for_total.get("fetched_at")
+        if tx_fetched:
+            for w in tx_for_total.get("wallets") or []:
+                if not isinstance(w, dict):
+                    continue
+                label = str(w.get("label") or "TxFlow")
+                state = w.get("state")
+                row = {"venue": "TxFlow", "wallet_label": label, "balance": None, "margin_used": None, "free": None,
+                       "free_estimate": False, "coins": [], "open_positions": None, "stale": bool(w.get("stale")),
+                       "as_of": w.get("fetched_at"), "notes": []}
+                rows.append(row)
+                if not isinstance(state, dict):
+                    row["notes"].append("No TxFlow reading yet")
+                    continue
+                summary = state.get("marginSummary") if isinstance(state.get("marginSummary"), dict) else {}
+                account = num(summary.get("accountValue"))
+                margin = num(summary.get("totalMarginUsed"))
+                free = num(state.get("withdrawable"))
+                if free is None and account is not None:
+                    free = max(0.0, account - (margin or 0.0))
+                    row["free_estimate"] = True
+                positions = state.get("assetPositions")
+                if isinstance(positions, list):
+                    row["open_positions"] = sum(
+                        1 for ap in positions if isinstance(ap, dict) and isinstance(ap.get("position"), dict)
+                        and (num(ap["position"].get("szi")) or 0) != 0)
+                row.update(balance=_perps_stables_round(account), margin_used=_perps_stables_round(margin),
+                           free=_perps_stables_round(free))
+                if account is not None:
+                    row["coins"] = [{"coin": "USDC", "amount": _perps_stables_round(account)}]
+                else:
+                    row["notes"].append("No account value in TxFlow's answer")
+                plus = num(state.get("accountValuePlusWithdrawHold"))
+                if plus is not None and account is not None and round(plus - account, 2) > 0:
+                    row["notes"].append(f"${plus - account:,.2f} held for a pending withdrawal (not in Balance)")
+                if w.get("stale"):
+                    row["notes"].append("Last refresh failed: showing the last good reading")
+        venues.append({"venue": "TxFlow",
+                       "status": "ok" if tx_fetched else ("error" if tx_for_total.get("error") else "loading"),
+                       "as_of": tx_fetched, "error": tx_for_total.get("error")})
+
+    def total(key):
+        vals = [r[key] for r in rows if r[key] is not None]
+        return _perps_stables_round(sum(vals)) if vals else None
+
+    return {"rows": rows, "totals": {"balance": total("balance"), "margin_used": total("margin_used"),
+                                     "free": total("free")}, "venues": venues}
+
+
+@app.route('/api/trading/perps/stables', methods=['GET'])
+def api_trading_perps_stables():
+    """Stablecoins on each perps account (Landing 98a, the Perps page's top
+    card). DISPLAY ONLY, READ-ONLY and CACHE-ONLY: reads the Hyperliquid
+    accounts and TxFlow caches (never a venue call or a DB read on this
+    request path) and kicks their 15-minute background refreshes, like
+    /api/trading/perps/open. See _perps_stables_payload_from for the body."""
+    now = datetime.now(timezone.utc)
+    try:
+        _maybe_kick_hl_accounts_refresh(now)
+    except Exception as e:
+        print(f"[perps-stables] hl kick failed {type(e).__name__}", flush=True)
+    try:
+        config = load_wallet_config()
+        if _txflow_wallets(config):
+            try:
+                _maybe_kick_txflow_refresh(now)
+            except Exception as e:
+                print(f"[perps-stables] txflow kick failed {type(e).__name__}", flush=True)
+        visible = {str(a).lower() for a in _hl_accounts_wallets()}
+        tx = _txflow_state_for_total(_txflow_cache_copy(), config)
+        return jsonify(_perps_stables_payload_from(_hl_accounts_cache_copy(), tx, config, visible))
+    except Exception as e:
+        print(f"[perps-stables] failed {type(e).__name__}", flush=True)
+        return jsonify({'error': 'Could not read the perps accounts'}), 500
+
+
 @app.route('/api/wallets', methods=['GET'])
 def api_get_wallets():
     """Get list of wallet addresses with labels and roles."""
