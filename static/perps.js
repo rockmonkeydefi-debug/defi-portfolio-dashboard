@@ -1790,6 +1790,82 @@ function PerpsCards({ summary, openTrades, hide }) {
   </div>;
 }
 
+/* ── Perp stablecoins (Landing 98a) ──────────────────────────────────────
+   The stablecoins sitting on each perps account, from GET
+   /api/trading/perps/stables (cache-only). Display only: not in Dry powder
+   or the total. Balance includes unrealized P/L. Hyperliquid's Free is an
+   estimate (balance minus margin in use) and reads "≈"; TxFlow's is its own
+   withdrawable figure. Its own read: a failure here never blanks the page,
+   and the last good answer stays while a newer one loads. */
+
+function prpStablesFigure(label, value, hide, opts) {
+  const o = opts || {};
+  const shown = prpUsd(value, hide);
+  return <div title={o.title} style={{ flex: '1 1 96px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+    <span style={{ fontSize: 12, color: 'var(--text3)' }}>{label}</span>
+    <span style={{ fontFamily: PRP_MONO, fontSize: 14, fontWeight: o.big ? 700 : 600, color: 'var(--text)', whiteSpace: 'nowrap' }}>
+      {o.approx && shown !== '—' && !hide && <span style={{ fontFamily: "'Inter', sans-serif", marginRight: 2 }}>≈</span>}{shown}</span>
+  </div>;
+}
+
+function prpStablesCoins(r) {
+  return (r.coins || []).map(c => c.coin + ' ' + (prpNum(c.amount) === null ? '—'
+    : prpNum(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))).join(' · ');
+}
+
+function PerpsStables({ data, error, hide }) {
+  if (!data && !error) return null;
+  const rows = data && Array.isArray(data.rows) ? data.rows : [];
+  const venues = data && Array.isArray(data.venues) ? data.venues : [];
+  const waiting = venues.filter(v => v.status !== 'ok');
+  if (data && !rows.length && !waiting.length) return null;
+  const totals = (data && data.totals) || {};
+  const anyEstimate = rows.some(r => r.free_estimate && r.free !== null);
+  const asOf = venues.filter(v => v.as_of).map(v => v.venue + ' ' + (prpAgo(v.as_of) || '—')).join(' · ');
+  const balanceTip = 'Stablecoins on the account, including unrealized P/L on open perps. Not counted in Dry powder.';
+  const freeTip = est => est
+    ? 'Estimate: balance minus the margin your open positions use.'
+    : "TxFlow's own withdrawable amount.";
+
+  return <div className="tv-card" style={{ marginBottom: 16, padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}
+    aria-label="Perp stablecoins">
+    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Perp stablecoins</span>
+        <span style={{ fontSize: 12, color: 'var(--text3)' }}>Sitting on your perps accounts · not in Dry powder</span>
+      </div>
+      {asOf && <span style={{ fontSize: 12, color: 'var(--text3)' }}>{asOf}</span>}
+    </div>
+
+    {error && <span role="alert" style={{ fontSize: 13, color: 'var(--fail)' }}>{"Couldn't load perp balances: " + error}</span>}
+    {waiting.map(v => <span key={v.venue} style={{ fontSize: 13, color: v.status === 'error' ? 'var(--warn)' : 'var(--text3)' }}>
+      {v.status === 'error' ? v.venue + ': refresh failed' + (v.error ? ' (' + v.error + ')' : '') : 'Loading ' + v.venue + '…'}</span>)}
+
+    {rows.map(r => <div key={r.venue + '|' + r.wallet_label}
+      style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: '8px 12px', paddingTop: 10, borderTop: PRP_LINE }}>
+      <div style={{ flex: '2 1 270px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>{r.venue + ' · ' + r.wallet_label}</span>
+        <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+          {(r.open_positions === null || r.open_positions === undefined ? '' : r.open_positions + ' open'
+            + (r.open_positions === 1 ? ' position' : ' positions'))
+            + (r.stale ? ' · last good reading' : '')}</span>
+        {(r.notes || []).map((n, i) => <span key={i} style={{ fontSize: 12, color: 'var(--warn)' }}>{n}</span>)}
+      </div>
+      {prpStablesFigure('Balance', r.balance, hide, { title: hide ? balanceTip : balanceTip + (prpStablesCoins(r) ? '\n' + prpStablesCoins(r) : '') })}
+      {prpStablesFigure('Margin in use', r.margin_used, hide)}
+      {prpStablesFigure('Free', r.free, hide, { approx: r.free_estimate, title: freeTip(r.free_estimate) })}
+    </div>)}
+
+    {rows.length > 1 && <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: '8px 12px', paddingTop: 10, borderTop: PRP_HEAD_LINE }}>
+      <div style={{ flex: '2 1 270px', minWidth: 0, fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Total</div>
+      {prpStablesFigure('Balance', totals.balance, hide, { big: true, title: balanceTip })}
+      {prpStablesFigure('Margin in use', totals.margin_used, hide, { big: true })}
+      {prpStablesFigure('Free', totals.free, hide, { big: true, approx: anyEstimate,
+        title: anyEstimate ? 'Includes estimated amounts (≈). An account without a Free figure is left out.' : undefined })}
+    </div>}
+  </div>;
+}
+
 /* ── Transactions (Landing 3b) ───────────────────────────────────────── */
 
 const PRP_TX_GRID = 'minmax(130px,1fr) minmax(56px,0.5fr) minmax(52px,0.45fr) minmax(170px,1.4fr) '
@@ -2046,6 +2122,9 @@ function PerpsScreen({ hideValues, refreshTrigger }) {
   const [rulesError, setRulesError] = usePRPState(null);
   const [tags, setTags] = usePRPState({});
   const [linkCounts, setLinkCounts] = usePRPState({});
+  const [stables, setStables] = usePRPState(null);
+  const [stablesError, setStablesError] = usePRPState(null);
+  const stablesReqRef = usePRPRef(0);
   const reqRef = usePRPRef(0);
   const linksReqRef = usePRPRef(0);
   const linksEpochRef = usePRPRef(0);     // bumped by every link add or remove: a GET started before it is ignored
@@ -2152,7 +2231,21 @@ function PerpsScreen({ hideValues, refreshTrigger }) {
     loadRules();
   }
 
-  function loadAll() { load(); loadRules(); loadTags(); }
+  // Landing 98a: the perp stablecoins card's own read; never blanks the page.
+  function loadStables() {
+    const mine = ++stablesReqRef.current;
+    api('/api/trading/perps/stables').then(d => {
+      if (mine !== stablesReqRef.current) return;
+      if (!d || !Array.isArray(d.rows) || !Array.isArray(d.venues)) throw new Error('Unexpected response');
+      setStables(d);
+      setStablesError(null);
+    }).catch(e => {
+      if (mine !== stablesReqRef.current) return;
+      setStablesError(prpErr(e));
+    });
+  }
+
+  function loadAll() { load(); loadRules(); loadTags(); loadStables(); }
   // A save on a row re-reads the trades and the verdicts, not the tags. The
   // cold-cache retries call load() alone.
   function onSavedAll() { load(); loadRules(); }
@@ -2164,6 +2257,7 @@ function PerpsScreen({ hideValues, refreshTrigger }) {
       rulesReqRef.current += 1;
       linksReqRef.current += 1;
       tagsReqRef.current += 1;
+      stablesReqRef.current += 1;
       clearTimeout(coldTimerRef.current);
     };
   }, []);
@@ -2231,6 +2325,8 @@ function PerpsScreen({ hideValues, refreshTrigger }) {
         <button type="button" className="tv-btn" style={prpBtn(loading, { fontSize: 13 })} disabled={loading} onClick={loadAll}>Reload</button>
       </div>
     </div>
+
+    <PerpsStables data={stables} error={stablesError} hide={hideValues} />
 
     <PerpsCards summary={data.summary} openTrades={openTrades} hide={hideValues} />
 
